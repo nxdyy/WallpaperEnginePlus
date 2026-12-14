@@ -14,14 +14,16 @@
  *   4. 校验虚表槽位与函数地址一致（防版本布局变化）
  *   5. mprotect + 替换虚表槽位，桥接到 Java SoundBridge
  *
- * 虚表槽位布局（_ZTV[2+N] = 第 N 个虚函数）：
- *   16 CreateSoundBuffer    22 IsPaused
- *   17 DestroySoundBuffer   23 IsStopped
- *   18 CreateSound          24 Play
- *   19 DestroySound         25 Pause
- *   20 GetDuration          26 Stop
- *   21 IsPlaying            27 SetVolume
- *                         28 GetChannelCount
+ * 虚表槽位布局（Wallpaper Engine Android 2.9.8 / versionCode 5443，
+ * _ZTV[2+N] = 第 N 个虚函数；2.9.8 在音频函数前插入了 FreeImageBits / GetDominantColor，
+ * 相比旧版整体后移 2）：
+ *   18 CreateSoundBuffer    24 IsPaused
+ *   19 DestroySoundBuffer   25 IsStopped
+ *   20 CreateSound          26 Play
+ *   21 DestroySound         27 Pause
+ *   22 GetDuration          28 Stop
+ *   23 IsPlaying            29 SetVolume
+ *                         30 GetChannelCount
  */
 #include <jni.h>
 #include <elf.h>
@@ -267,19 +269,21 @@ struct SlotPatch {
 };
 
 static const SlotPatch kPatches[] = {
-    {16, "_ZN22AndroidMediaExtensions17CreateSoundBufferEPKcPKhj", (void*)hf_createSoundBuffer},
-    {17, "_ZN22AndroidMediaExtensions18DestroySoundBufferEPv",     (void*)hf_destroySoundBuffer},
-    {18, "_ZN22AndroidMediaExtensions11CreateSoundEPv",            (void*)hf_createSound},
-    {19, "_ZN22AndroidMediaExtensions12DestroySoundEPv",           (void*)hf_destroySound},
-    {20, "_ZN22AndroidMediaExtensions11GetDurationEPv",            (void*)hf_getDuration},
-    {21, "_ZN22AndroidMediaExtensions9IsPlayingEPv",               (void*)hf_isPlaying},
-    {22, "_ZN22AndroidMediaExtensions8IsPausedEPv",                (void*)hf_isPaused},
-    {23, "_ZN22AndroidMediaExtensions9IsStoppedEPv",               (void*)hf_isStopped},
-    {24, "_ZN22AndroidMediaExtensions4PlayEPvb",                   (void*)hf_play},
-    {25, "_ZN22AndroidMediaExtensions5PauseEPv",                   (void*)hf_pause},
-    {26, "_ZN22AndroidMediaExtensions4StopEPv",                    (void*)hf_stop},
-    {27, "_ZN22AndroidMediaExtensions9SetVolumeEPvf",              (void*)hf_setVolume},
-    {28, "_ZN22AndroidMediaExtensions15GetChannelCountEPv",        (void*)hf_getChannelCount},
+    // Wallpaper Engine Android 2.9.8（versionCode 5443）：
+    // 虚表在 FreeImageBits / GetDominantColor 之后插入，音频槽位整体后移 2。
+    {18, "_ZN22AndroidMediaExtensions17CreateSoundBufferEPKcPKhj", (void*)hf_createSoundBuffer},
+    {19, "_ZN22AndroidMediaExtensions18DestroySoundBufferEPv",     (void*)hf_destroySoundBuffer},
+    {20, "_ZN22AndroidMediaExtensions11CreateSoundEPv",            (void*)hf_createSound},
+    {21, "_ZN22AndroidMediaExtensions12DestroySoundEPv",           (void*)hf_destroySound},
+    {22, "_ZN22AndroidMediaExtensions11GetDurationEPv",            (void*)hf_getDuration},
+    {23, "_ZN22AndroidMediaExtensions9IsPlayingEPv",               (void*)hf_isPlaying},
+    {24, "_ZN22AndroidMediaExtensions8IsPausedEPv",                (void*)hf_isPaused},
+    {25, "_ZN22AndroidMediaExtensions9IsStoppedEPv",               (void*)hf_isStopped},
+    {26, "_ZN22AndroidMediaExtensions4PlayEPvb",                   (void*)hf_play},
+    {27, "_ZN22AndroidMediaExtensions5PauseEPv",                   (void*)hf_pause},
+    {28, "_ZN22AndroidMediaExtensions4StopEPv",                    (void*)hf_stop},
+    {29, "_ZN22AndroidMediaExtensions9SetVolumeEPvf",              (void*)hf_setVolume},
+    {30, "_ZN22AndroidMediaExtensions15GetChannelCountEPv",        (void*)hf_getChannelCount},
 };
 static const size_t kPatchCount = sizeof(kPatches) / sizeof(kPatches[0]);
 
@@ -331,9 +335,14 @@ static bool patchVtable() {
         }
     }
 
-    // 5) mprotect 虚表页为可写（虚表在 RELRO 数据段）
-    uintptr_t start = reinterpret_cast<uintptr_t>(&vt[2 + 16]);
-    uintptr_t end   = reinterpret_cast<uintptr_t>(&vt[2 + 28]) + sizeof(void*);
+    // 5) mprotect 虚表页为可写（虚表在 RELRO 数据段），范围按实际补丁槽位计算
+    int minSlot = kPatches[0].slot, maxSlot = kPatches[0].slot;
+    for (const auto& p : kPatches) {
+        if (p.slot < minSlot) minSlot = p.slot;
+        if (p.slot > maxSlot) maxSlot = p.slot;
+    }
+    uintptr_t start = reinterpret_cast<uintptr_t>(&vt[2 + minSlot]);
+    uintptr_t end   = reinterpret_cast<uintptr_t>(&vt[2 + maxSlot]) + sizeof(void*);
     uintptr_t pageStart = start & ~static_cast<uintptr_t>(getpagesize() - 1);
     size_t len = end - pageStart;
     if (mprotect(reinterpret_cast<void*>(pageStart), len, PROT_READ | PROT_WRITE) != 0) {

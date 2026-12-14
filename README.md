@@ -172,7 +172,7 @@ WallpaperService Surface ← VirtualDisplay ← Presentation(FrameLayout) ← We
 
 1. 从 `/proc/self/maps` 定位 `libscenejni.so` 加载基址
 2. 解析进程内存中的 ELF64 结构（program headers、dynamic 段、dynsym）
-3. 找到 `_ZTV22AndroidMediaExtensions` 虚表与 13 个音频函数的运行时地址
+3. 找到 `_ZTV22AndroidMediaExtensions` 虚表与 13 个音频函数的运行时地址（2.9.8 因新增 `FreeImageBits`/`GetDominantColor`，音频槽位整体后移至 18–30）
 4. 校验虚表槽位一致性
 5. `mprotect` 修改虚表内存权限，替换为自定义实现
 6. 自定义实现通过 JNI 桥接到 Java 层 `SoundBridge`（`MediaPlayer`）
@@ -201,6 +201,7 @@ WallpaperService Surface ← VirtualDisplay ← Presentation(FrameLayout) ← We
 - Android 9.0+（API 28+）
 - LSPosed 或其他支持 Xposed API v101 的框架
 - Wallpaper Engine for Android（包名：`io.wallpaperengine.weclient`）
+- **最低支持 Wallpaper Engine for Android 2.9.8（versionCode 5443）**；更低版本启动时会提示“壁纸引擎需要更新”，不安装任何 hook
 - arm64-v8a 架构设备（用于场景音频修复）
 - 系统 WebView（Android System WebView / Chrome）
 
@@ -257,7 +258,7 @@ cd WallpaperEnginePlus
 #### 环境要求
 
 - Windows 10 / 11（64 位）
-- Wallpaper Engine **2.8.0.42**（Steam 版，DLL 按该版本适配）
+- Wallpaper Engine **2.9.0.23**（Steam 版；2.8.x 的适配数据保留在 `adaptation.json` 中）
 - 64 位 PowerShell（脚本会自动切换到 64 位）
 - 在线模式需要能访问 `project.nxdyy.cn`
 
@@ -274,12 +275,13 @@ cd WallpaperEnginePlus
 
 1. 校验自身来自 `project.nxdyy.cn`
 2. 请求 `dllinfo`，按 SHA256 比对/下载 DLL 到当前终端目录的 `WallpaperEnginePlus\WallpaperEnginePlus.dll`
-3. 注入壁纸浏览窗口
-4. 输出更新日志、详细注入日志，并在结束时弹出作者说明
+3. 下载 `adaptation.json` 到 DLL 同目录（DLL 注入时按版本读取 RVA/偏移），并用 `dllinfo.asha256` 校验 SHA256、检查 JSON 结构；校验失败时丢弃下载内容，继续使用已有文件或 DLL 内置数据
+4. 注入壁纸浏览窗口
+5. 输出更新日志、详细注入日志，并在结束时弹出作者说明
 
 #### 本地注入
 
-仓库只需一个 PowerShell 脚本和一个 DLL：
+仓库只需一个 PowerShell 脚本、一个 DLL 和 `adaptation.json`（`-L` 会自动把适配文件复制到 DLL 目录）：
 
 ```powershell
 # 使用本地 bin\x64\Release* 中最新的 DLL
@@ -301,7 +303,8 @@ powershell -NoProfile -ExecutionPolicy Bypass -File ".\WallpaperEnginePlus.ps1" 
 - 每次**重启壁纸引擎后都需要重新注入**，修改不会写入磁盘。
 - 如果之前注入过旧版本，请完全关闭壁纸浏览窗口后重新打开再注入（MinHook 无法在同一进程二次初始化）。
 - 注入日志：`wep_inject.log`（脚本同目录或当前终端目录）；DLL 日志：`<Wallpaper Engine 安装目录>\we_web_hook.log`。
-- 仅适配 Wallpaper Engine 2.8.0.42；Steam 更新后需等待 DLL 适配更新。
+- 适配数据来自 `adaptation.json`（与 DLL 同目录，在线模式自动下载）：DLL 启动时按 `wallpaperui.exe` 版本读取对应的 RVA/偏移，检测到不是最新适配版本时会弹窗提示，但仍正常注入。
+- 当前已适配 Wallpaper Engine 2.9.0.23；`adaptation.json` 缺失时 DLL 使用内置的 2.9.0.23 默认配置并继续注入。
 
 ### 项目结构
 
@@ -508,7 +511,7 @@ Injected after the doctype, before page scripts:
 
 1. Locate `libscenejni.so` base from `/proc/self/maps`
 2. Parse ELF64 structures in memory
-3. Find `_ZTV22AndroidMediaExtensions` and its 13 audio slots
+3. Find `_ZTV22AndroidMediaExtensions` and its 13 audio slots (2.9.8 inserts `FreeImageBits`/`GetDominantColor`, shifting audio slots to 18–30)
 4. Verify slot consistency
 5. `mprotect` and patch the vtable
 6. Bridge to Java `SoundBridge` via JNI (`MediaPlayer`)
@@ -537,6 +540,7 @@ Injected after the doctype, before page scripts:
 - Android 9.0+ (API 28+)
 - LSPosed or another framework supporting Xposed API v101
 - Wallpaper Engine for Android (`io.wallpaperengine.weclient`)
+- **Requires Wallpaper Engine for Android 2.9.8 (versionCode 5443) or newer**; older versions show an update-required dialog and no hooks are installed
 - arm64-v8a device (for scene audio fix)
 - System WebView (Android System WebView / Chrome)
 
@@ -591,7 +595,7 @@ The desktop injection is **required for the complete web wallpaper and scene wal
 #### Requirements
 
 - Windows 10 / 11 (64-bit)
-- Wallpaper Engine **2.8.0.42** (Steam, the DLL targets this build)
+- Wallpaper Engine **2.9.0.23** (Steam; 2.8.x offsets are kept in `adaptation.json`)
 - 64-bit PowerShell (the script relaunches itself in 64-bit if needed)
 - Network access to `project.nxdyy.cn` for online mode
 
@@ -608,12 +612,13 @@ The script:
 
 1. Verifies that it matches the official script on `project.nxdyy.cn`
 2. Reads `dllinfo`, compares/downloads the DLL by SHA256 into `WallpaperEnginePlus\WallpaperEnginePlus.dll` under the current directory
-3. Injects the wallpaper browser process
-4. Prints the changelog and detailed logs, then shows the author notice
+3. Downloads `adaptation.json` next to the DLL (the DLL reads per-version RVAs/offsets at injection time) and verifies its SHA256 against `dllinfo.asha256` plus a JSON structure check; on mismatch the download is discarded and the existing file or DLL built-in data is used
+4. Injects the wallpaper browser process
+5. Prints the changelog and detailed logs, then shows the author notice
 
 #### Local injection
 
-The repository only needs one PowerShell script and one DLL:
+The repository only needs one PowerShell script, one DLL and `adaptation.json` (`-L` copies it next to the DLL automatically):
 
 ```powershell
 # Use the newest local DLL from bin\x64\Release*
@@ -635,7 +640,8 @@ powershell -NoProfile -ExecutionPolicy Bypass -File ".\WallpaperEnginePlus.ps1" 
 - Inject again after every Wallpaper Engine restart; nothing is persisted to disk.
 - If an older DLL was already injected, fully close and reopen the wallpaper browser window first (MinHook cannot be initialized twice in one process).
 - Injection log: `wep_inject.log` (script folder or current directory); DLL log: `<Wallpaper Engine install folder>\we_web_hook.log`.
-- Only Wallpaper Engine 2.8.0.42 is supported; after a Steam update the DLL must be updated first.
+- Adaptation data comes from `adaptation.json` (next to the DLL, downloaded automatically in online mode): the DLL reads the RVAs/offsets for the running `wallpaperui.exe` version, and shows a warning when it is not the latest adapted version while still injecting normally.
+- Wallpaper Engine 2.9.0.23 is currently supported; if `adaptation.json` is missing, the DLL falls back to its built-in 2.9.0.23 defaults and continues.
 
 ### Project structure
 

@@ -51,6 +51,20 @@ class HookEntry : XposedModule() {
     override fun onPackageReady(param: XposedModuleInterface.PackageReadyParam) {
         super.onPackageReady(param)
         if (param.packageName !in TARGET_PACKAGES) return
+
+        // 模块只支持新版壁纸引擎；旧版本直接弹出更新提示并跳过全部 hook
+        if (param.packageName == TARGET_PACKAGE) {
+            val versionCode = installedWeVersionCode(param.packageName)
+            if (versionCode in 1 until MIN_WE_VERSION_CODE) {
+                log(Log.WARN, TAG,
+                    "unsupported Wallpaper Engine versionCode=$versionCode " +
+                        "(min=$MIN_WE_VERSION_CODE), hooks skipped")
+                installUpdateRequiredDialog(param)
+                return
+            }
+            log(Log.INFO, TAG, "Wallpaper Engine versionCode=$versionCode")
+        }
+
         // 向模块自身上报激活状态（MainActivity 据此显示是否已激活）
         reportActivation()
         if (!param.isFirstPackage) return
@@ -216,6 +230,13 @@ class HookEntry : XposedModule() {
             log(Log.ERROR, TAG, "hook web wallpaper list failed", t)
         }
 
+        // 删除网页壁纸时递归清理 files/webwallpapers/<目录>
+        try {
+            hookWebWallpaperDeletion(cl)
+        } catch (t: Throwable) {
+            log(Log.ERROR, TAG, "hook web wallpaper deletion failed", t)
+        }
+
         // 壁纸引擎设置中的网页壁纸选项（帧率限制、渲染倍率）
         try {
             hookWebWallpaperSettings(cl)
@@ -235,6 +256,77 @@ class HookEntry : XposedModule() {
             hookNavBranding(cl)
         } catch (t: Throwable) {
             log(Log.ERROR, TAG, "hook nav branding failed", t)
+        }
+
+        // 加载服务器下发的模块热更新补丁（DEX 追加 hook，失败只记日志）
+        try {
+            val filesDir = java.io.File(param.applicationInfo.dataDir, "files")
+            HotfixLoader.install(this, filesDir, cl, BuildConfig.VERSION_CODE)
+        } catch (t: Throwable) {
+            log(Log.ERROR, TAG, "hotfix install failed", t)
+        }
+    }
+
+    /**
+     * 读取已安装壁纸引擎的 versionCode。
+     * PackageReadyParam 不提供 PackageInfo，只能通过本进程的 Application 查询；
+     * 查询失败返回 0，调用方视为版本未知（不拦截）。
+     */
+    private fun installedWeVersionCode(packageName: String): Long {
+        repeat(10) {
+            try {
+                val app = Class.forName("android.app.ActivityThread")
+                    .getDeclaredMethod("currentApplication").invoke(null) as? Context
+                if (app != null) {
+                    return app.packageManager
+                        .getPackageInfo(packageName, 0).longVersionCode
+                }
+            } catch (_: Throwable) {
+            }
+            try {
+                Thread.sleep(50)
+            } catch (_: InterruptedException) {
+                return 0L
+            }
+        }
+        return 0L
+    }
+
+    /**
+     * 旧版本壁纸引擎：只挂 BrowseActivity.onCreate 弹一次“需要更新”，
+     * 其余 hook 全部跳过，避免在未知布局上崩溃。
+     */
+    private fun installUpdateRequiredDialog(param: XposedModuleInterface.PackageReadyParam) {
+        try {
+            val cl = param.classLoader
+            val browseClass = cl.loadClass("io.wallpaperengine.weclient.BrowseActivity")
+            val onCreate = browseClass.getDeclaredMethod("onCreate", Bundle::class.java)
+                .apply { isAccessible = true }
+            hook(onCreate).intercept { chain ->
+                val result = chain.proceed()
+                val activity = chain.thisObject as? android.app.Activity
+                if (activity != null) {
+                    activity.runOnUiThread {
+                        try {
+                            AlertDialog.Builder(activity)
+                                .setTitle("壁纸引擎需要更新")
+                                .setMessage(
+                                    "当前壁纸引擎版本过低，WallpaperEnginePlus 已停止对该版本的支持。\n\n" +
+                                        "请将 Wallpaper Engine 更新到 2.9.8（versionCode " +
+                                        "$MIN_WE_VERSION_CODE）或更高版本后再使用本模块。")
+                                .setPositiveButton("确定", null)
+                                .setCancelable(false)
+                                .show()
+                        } catch (t: Throwable) {
+                            log(Log.WARN, TAG, "show update-required dialog failed", t)
+                        }
+                    }
+                }
+                result
+            }
+            log(Log.INFO, TAG, "update-required dialog installed")
+        } catch (t: Throwable) {
+            log(Log.ERROR, TAG, "install update-required dialog failed", t)
         }
     }
 
@@ -369,6 +461,15 @@ class HookEntry : XposedModule() {
             val result = chain.proceed()
             try {
                 applyPlusBranding(chain.thisObject as? android.app.Activity)
+            } catch (_: Throwable) {
+            }
+            try {
+                val activity = chain.thisObject as? android.app.Activity
+                if (activity != null) {
+                    // 本地补丁：记录上下文并清除启动失败计数
+                    HotfixLoader.setAppContext(activity.applicationContext)
+                    HotfixLoader.markHealthy(activity.filesDir)
+                }
             } catch (_: Throwable) {
             }
             result
@@ -956,8 +1057,10 @@ class HookEntry : XposedModule() {
             infoClass.getMethod("setFilePath", String::class.java).invoke(item, path)
             infoClass.getMethod("setProgress", Int::class.javaPrimitiveType).invoke(item, 100)
             infoClass.getMethod("setType", String::class.java).invoke(item, "Web")
+            // 原版 enumerateWallpapers 写入的是 Unix 秒（FILETIME 秒 - 11644473600），
+            // 这里若传毫秒会让网页壁纸在“最新”排序下永远排在最前，必须统一为秒。
             infoClass.getMethod("setLastModifiedDate", Long::class.javaPrimitiveType)
-                .invoke(item, e.lastModified)
+                .invoke(item, e.lastModified / 1000)
             infoClass.getMethod("setLocal", Boolean::class.javaPrimitiveType).invoke(item, false)
             infoClass.getMethod("setOfficial", Boolean::class.javaPrimitiveType).invoke(item, false)
             infoClass.getMethod("setError", Boolean::class.javaPrimitiveType).invoke(item, false)
@@ -978,6 +1081,54 @@ class HookEntry : XposedModule() {
             } catch (_: Throwable) {
             }
         }
+    }
+
+    /**
+     * 网页壁纸删除：
+     * 原版 removeWallpapers 对非 official/local 条目只做一次 File.delete()，
+     * 非空目录无法删除；随后清理缓存时拼出的路径也不是 files/webwallpapers/<目录>，
+     * 结果列表里删掉了，下次启动又被 injectWebWallpapers 加回来。
+     * 在确认删除后递归删除网页壁纸目录，并清掉保存的自定义属性。
+     */
+    private fun hookWebWallpaperDeletion(cl: ClassLoader) {
+        val browseClass = cl.loadClass("io.wallpaperengine.weclient.BrowseActivity")
+        val removeWallpapers = browseClass.getDeclaredMethod(
+            "removeWallpapers", List::class.java)
+        removeWallpapers.isAccessible = true
+        hook(removeWallpapers).intercept { chain ->
+            try {
+                val ctx = chain.thisObject as? Context
+                @Suppress("UNCHECKED_CAST")
+                val wallpapers = chain.getArg(0) as? List<Any?>
+                if (ctx != null && wallpapers != null) {
+                    for (item in wallpapers) {
+                        val path = try {
+                            item?.javaClass?.getMethod("getFilePath")?.invoke(item) as? String
+                        } catch (_: Throwable) {
+                            null
+                        } ?: continue
+                        if (!path.startsWith("webwallpapers/")) continue
+
+                        val dir = java.io.File(ctx.filesDir, path)
+                        if (dir.deleteRecursively()) {
+                            log(Log.INFO, TAG, "web wallpaper deleted: $path")
+                        } else {
+                            log(Log.WARN, TAG, "web wallpaper delete failed: $path")
+                        }
+
+                        try {
+                            defaultSharedPreferences(ctx)?.edit()
+                                ?.remove("wp_properties_$path")?.apply()
+                        } catch (_: Throwable) {
+                        }
+                    }
+                }
+            } catch (t: Throwable) {
+                log(Log.WARN, TAG, "web wallpaper delete hook failed", t)
+            }
+            chain.proceed()
+        }
+        log(Log.INFO, TAG, "web wallpaper delete hook installed")
     }
 
     private fun engineContext(engine: Any?): Context? {
@@ -2278,6 +2429,9 @@ class HookEntry : XposedModule() {
      *    从模块 APK (sourceDir) 内提取 lib/arm64-v8a/libsoundfix.so 到目标应用缓存目录
      */
     private fun resolveModuleNativeLib(ctx: Context?): String {
+        // 热更新补丁携带的 native 库优先
+        HotfixLoader.currentNativeLib()?.let { return it }
+
         val modInfo = moduleApplicationInfo
         // 1) 直接已解压的路径
         modInfo.nativeLibraryDir?.let { dir ->
@@ -2573,6 +2727,8 @@ class HookEntry : XposedModule() {
         private const val TAG = "WESoundFix"
         private const val TARGET_PACKAGE = "io.wallpaperengine.weclient"
         private val TARGET_PACKAGES = setOf(TARGET_PACKAGE, "io.wallpaperengine.nxdyy")
+        /** 模块支持的最低壁纸引擎版本：2.9.8（versionCode 5443），更低版本只弹更新提示 */
+        private const val MIN_WE_VERSION_CODE = 5443L
         private const val PREF_KEY = "general_volume"
         private const val DEFAULT_VOLUME = 100
         private const val CHECK_WE_PREF_KEY = "soundfix_check_we_update"
@@ -2584,8 +2740,8 @@ class HookEntry : XposedModule() {
         private const val CHANGELOG_VERSION_KEY = "we_soundfix_changelog_version"
         private const val API_BASE = "https://project.nxdyy.cn/WallpaperEnginePlus/"
         /** 与 build.gradle.kts 的 versionCode 保持一致，作为取不到模块信息时的回退值 */
-        private const val MODULE_VERSION_CODE = 9
-        private const val MODULE_VERSION_NAME = "2.0"
+        private const val MODULE_VERSION_CODE = 10
+        private const val MODULE_VERSION_NAME = "2.1"
 
         /** 注入壁纸引擎设置的音量滑条标题和摘要，按设备语言匹配。 */
         private val PREF_I18N = mapOf(

@@ -26,17 +26,20 @@ import java.util.concurrent.Executors
  * - 打开软件时扫描列表中尚未判定类型的壁纸，后台逐个判定
  *
  * 判定优先级：
- * 1) content:// 文件用 ContentResolver MIME
- * 2) 应用自带的 SceneLib.getWallpaperType(path)（返回 "Scene"/"Video"）
- * 3) 文件扩展名
- * 4) 文件头魔数（mp4 的 ftyp / zip 的 PK / JPEG / PNG）
+ * 1) 模块注入的网页壁纸条目（type=Web）或 webwallpapers/ 路径
+ * 2) content:// 文件用 ContentResolver MIME
+ * 3) 目录型网页壁纸（含 index.html / project.json 声明 type=web）
+ * 4) 应用自带的 SceneLib.getWallpaperType(path)（Scene/Video/Web/Image）
+ * 5) 文件扩展名
+ * 6) 文件头魔数（mp4 的 ftyp / zip 的 PK / JPEG / PNG）
  *
  * 结果按 filePath 写入 SharedPreferences，避免重复判定。
  */
 internal object WallpaperTypeBadge {
 
     private const val TAG = "WESoundFix"
-    private const val PREFS_NAME = "we_soundfix_wallpaper_types"
+    /** 缓存名带版本：类型判定规则变化后，旧的错误结果自动失效 */
+    private const val PREFS_NAME = "we_soundfix_wallpaper_types_v2"
     private const val WORKSHOP_PREFS_NAME = "we_soundfix_workshop_ids"
     private const val BADGE_TAG = "we_soundfix_type_badge"
 
@@ -82,6 +85,12 @@ internal object WallpaperTypeBadge {
                         val path = callString(item, "getFilePath").orEmpty()
                         if (path.isBlank()) continue
                         if (readCache(ctx, path) != null) continue
+                        // 模块注入的网页壁纸条目自带 type=Web，直接采用
+                        if (callString(item, "getType").equals("Web", ignoreCase = true)) {
+                            writeCache(ctx, path, TYPE_WEB)
+                            detectedAny = true
+                            continue
+                        }
                         if (detectAndCache(ctx, path, notifyAdapter = false)) detectedAny = true
                     } catch (t: Throwable) {
                         log("scan wallpaper type failed", t)
@@ -116,6 +125,13 @@ internal object WallpaperTypeBadge {
         }
 
         val ctx = itemView.context.applicationContext ?: return
+        // 模块注入的网页壁纸条目自带 type=Web，优先信任它：
+        // 新版壁纸引擎返回的 filePath 格式可能变化，只靠 webwallpapers/ 前缀会判错
+        if (callString(item, "getType").equals("Web", ignoreCase = true)) {
+            if (readCache(ctx, path) != TYPE_WEB) writeCache(ctx, path, TYPE_WEB)
+            showBadge(badge, path, TYPE_WEB)
+            return
+        }
         val cached = readCache(ctx, path)
         if (cached != null) {
             showBadge(badge, path, cached)
@@ -180,8 +196,9 @@ internal object WallpaperTypeBadge {
     }
 
     private fun detect(ctx: Context, path: String): String? {
-        // 模块注入的网页壁纸：filePath 是 files/webwallpapers/<name> 目录
-        if (path.startsWith("webwallpapers/")) return TYPE_WEB
+        // 模块注入的网页壁纸：filePath 是 files/webwallpapers/<name> 目录。
+        // 新版壁纸引擎可能返回绝对路径，按路径段判断而不是只看前缀。
+        if (isWebWallpaperPath(path)) return TYPE_WEB
 
         if (path.startsWith("content://")) {
             val mime = try {
@@ -197,10 +214,21 @@ internal object WallpaperTypeBadge {
             }
         }
 
+        // 电脑端“发送至移动设备”的网页壁纸是 zip，壁纸引擎会把它当普通文件枚举，
+        // 必须在原生判定之前按网页处理，否则可能被判成视频/场景
+        val fileName = path.replace('\\', '/').substringAfterLast('/')
+        if (fileName.endsWith(".zip", ignoreCase = true)) return TYPE_WEB
+
+        // 目录型网页壁纸（含 index.html 或 project.json 标记 type=web）：
+        // 原生 getWallpaperType 可能把带 preview.mp4 等视频资源的目录判成 Video
+        if (isWebWallpaperDir(ctx, path)) return TYPE_WEB
+
         // 应用自带的原生判定（与播放器选择渲染器的逻辑一致）
         when (nativeType(path)?.lowercase()) {
             "scene" -> return TYPE_SCENE
             "video" -> return TYPE_VIDEO
+            "web" -> return TYPE_WEB
+            "image" -> return TYPE_IMAGE
         }
 
         val file = resolveFile(ctx, path)
@@ -209,7 +237,7 @@ internal object WallpaperTypeBadge {
             "mp4", "webm", "mkv", "avi", "mov", "m4v", "3gp", "ts" -> return TYPE_VIDEO
             "mpkg", "pkg" -> return TYPE_SCENE
             "jpg", "jpeg", "png", "webp", "gif", "bmp" -> return TYPE_IMAGE
-            "html", "htm" -> return TYPE_WEB
+            "html", "htm", "zip" -> return TYPE_WEB
         }
 
         // 文件头兜底
@@ -306,10 +334,38 @@ internal object WallpaperTypeBadge {
     }
 
     private fun resolveFile(ctx: Context, path: String): File? {
-        val p = if (path.startsWith("file://")) path.removePrefix("file://") else path
+        val p = path.removePrefix("file://").replace('\\', '/')
         if (p.isBlank()) return null
-        val f = File(p)
-        return if (f.isAbsolute) f else File(ctx.filesDir, p)
+        val direct = File(p)
+        if (direct.isAbsolute) return direct
+        // 兼容相对路径的几种基准：files/<p>、数据目录/<p>
+        val inFiles = File(ctx.filesDir, p)
+        if (inFiles.exists()) return inFiles
+        val inData = File(ctx.dataDir, p)
+        if (inData.exists()) return inData
+        return inFiles
+    }
+
+    /** 路径本身是否指向模块的网页壁纸目录（相对或绝对路径都算）。 */
+    private fun isWebWallpaperPath(path: String): Boolean {
+        val p = path.replace('\\', '/')
+        return p.startsWith("webwallpapers/") || p.contains("/webwallpapers/")
+    }
+
+    /** 解析后的目录是否是一个网页壁纸工程（index.html 或 project.json 声明 web）。 */
+    private fun isWebWallpaperDir(ctx: Context, path: String): Boolean {
+        val dir = resolveFile(ctx, path) ?: return false
+        if (!dir.isDirectory) return false
+        if (File(dir, "index.html").isFile) return true
+        val project = File(dir, "project.json")
+        if (!project.isFile) return false
+        return try {
+            val json = org.json.JSONObject(project.readText())
+            json.optString("type", "").equals("web", ignoreCase = true) ||
+                json.optString("file", "").endsWith(".html", ignoreCase = true)
+        } catch (_: Throwable) {
+            false
+        }
     }
 
     // ---------------------------------------------------------------- 缓存
@@ -327,6 +383,7 @@ internal object WallpaperTypeBadge {
     private fun writeCache(ctx: Context, path: String, type: String) {
         try {
             prefs(ctx).edit().putString(path, type).apply()
+            Log.i(TAG, "wallpaper type: $path -> $type")
         } catch (t: Throwable) {
             log("write type cache failed", t)
         }
