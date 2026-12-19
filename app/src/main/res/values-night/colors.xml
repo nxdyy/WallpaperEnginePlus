@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- 首页设计令牌（深色） -->
+    <color name="nx_page_bg">#1A1A1A</color>
+    <color name="nx_card_bg">#242424</color>
+    <color name="nx_border">#333333</color>
+    <color name="nx_text_primary">#F0F0F0</color>
+    <color name="nx_text_secondary">#A0A0A0</color>
+    <color name="nx_text_tertiary">#707070</color>
+    <color name="nx_primary">#6DB8E0</color>
+    <color name="nx_primary_light">#1A3040</color>
+    <color name="nx_topbar">#0D0D0D</color>
+    <color name="nx_on_topbar">#FFFFFF</color>
+    <color name="nx_on_topbar_secondary">#A8A8A8</color>
+    <color name="nx_success">#66BB6A</color>
+    <color name="nx_success_light">#1E3D1F</color>
+    <color name="nx_danger">#EF5350</color>
+    <color name="nx_danger_light">#3D1F1F</color>
+</resources>

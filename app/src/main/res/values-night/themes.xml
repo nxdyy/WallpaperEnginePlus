@@ -1,13 +1,16 @@
 <resources xmlns:tools="http://schemas.android.com/tools">
-    <!-- Base application theme (dark). -->
-    <style name="Theme.WallpaperEngineSoundFix" parent="Theme.MaterialComponents.DayNight.DarkActionBar">
-        <item name="colorPrimary">@color/purple_200</item>
-        <item name="colorPrimaryVariant">@color/purple_700</item>
-        <item name="colorOnPrimary">@color/black</item>
-        <item name="colorSecondary">@color/teal_200</item>
-        <item name="colorSecondaryVariant">@color/teal_200</item>
-        <item name="colorOnSecondary">@color/black</item>
-        <item name="android:statusBarColor">?attr/colorPrimaryVariant</item>
-        <item name="android:windowBackground">@color/black</item>
+    <!-- 首页主题（深色） -->
+    <style name="Theme.WallpaperEngineSoundFix" parent="Theme.MaterialComponents.DayNight.NoActionBar">
+        <item name="colorPrimary">@color/nx_primary</item>
+        <item name="colorPrimaryVariant">@color/nx_topbar</item>
+        <item name="colorOnPrimary">@color/nx_on_topbar</item>
+        <item name="colorSecondary">@color/nx_primary</item>
+        <item name="colorSecondaryVariant">@color/nx_primary</item>
+        <item name="colorOnSecondary">@color/nx_on_topbar</item>
+        <item name="android:statusBarColor">@color/nx_topbar</item>
+        <item name="android:navigationBarColor">@color/nx_page_bg</item>
+        <item name="android:windowBackground">@color/nx_page_bg</item>
+        <item name="android:windowLightStatusBar">false</item>
+        <item name="android:windowLightNavigationBar">false</item>
     </style>
 </resources>

@@ -19,7 +19,7 @@
     <string name="free_notice">이 모듈은 완전 무료입니다. GitHub 및 123 Cloud를 통해서만 배포됩니다. 다른 플랫폼에서 다운로드한 경우 즉시 판매자를 신고해 주세요.</string>
     <string name="author_website">제작자 웹사이트: %s</string>
     <string name="scene_export_notice">PC에서 내보낸 씬 배경화면에는 오디오가 포함되지 않습니다. 해결 방법:</string>
-    <string name="pkg2mpkg_url">https://github.com/nxdyy/pkg2mpkg</string>
+    <string name="pkg2mpkg_url">https://www.bilibili.com/video/BV1Wa15z2EXP</string>
     <string name="copy">복사</string>
     <string name="copied">복사됨</string>
     <string name="pref_volume_summary">무음 배경화면 수정: 비디오 배경화면 음량 제어</string>

@@ -19,7 +19,7 @@
     <string name="free_notice">Tämä moduuli on täysin ilmainen, jaettu vain GitHubin ja 123 Cloudin kautta. Jos olet ladannut sen jälleenmyyntialustoilta, ilmoita myyjästä välittömästi.</string>
     <string name="author_website">Tekijän verkkosivusto: %s</string>
     <string name="scene_export_notice">Tietokoneelta viedyt taustakuvaskohtaukset eivät sisällä ääntä. Ratkaisu:</string>
-    <string name="pkg2mpkg_url">https://github.com/nxdyy/pkg2mpkg</string>
+    <string name="pkg2mpkg_url">https://www.bilibili.com/video/BV1Wa15z2EXP</string>
     <string name="copy">Kopioi</string>
     <string name="copied">Kopioitu</string>
     <string name="pref_volume_summary">Korjaa hiljaiset taustat: hallitse videotakustan äänenvoimakkuutta</string>

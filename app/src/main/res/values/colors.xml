@@ -9,4 +9,21 @@
     <color name="white">#FFFFFFFF</color>
     <color name="status_activated">#FF4CAF50</color>
     <color name="status_not_activated">#FFEF5350</color>
+
+    <!-- 首页设计令牌（浅色） -->
+    <color name="nx_page_bg">#F3F3F3</color>
+    <color name="nx_card_bg">#FFFFFF</color>
+    <color name="nx_border">#E8E8E8</color>
+    <color name="nx_text_primary">#1B1B1B</color>
+    <color name="nx_text_secondary">#616161</color>
+    <color name="nx_text_tertiary">#A0A0A0</color>
+    <color name="nx_primary">#58A4D4</color>
+    <color name="nx_primary_light">#E8F2FA</color>
+    <color name="nx_topbar">#1B1B1B</color>
+    <color name="nx_on_topbar">#FFFFFF</color>
+    <color name="nx_on_topbar_secondary">#A8A8A8</color>
+    <color name="nx_success">#2E7D32</color>
+    <color name="nx_success_light">#E8F5E9</color>
+    <color name="nx_danger">#C62828</color>
+    <color name="nx_danger_light">#FCE8E8</color>
 </resources>

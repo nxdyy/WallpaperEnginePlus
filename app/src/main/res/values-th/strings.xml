@@ -19,7 +19,7 @@
     <string name="free_notice">โมดูลนี้ฟรีทั้งหมด แจกจ่ายเฉพาะผ่าน GitHub และ 123 Cloud เท่านั้น หากคุณดาวน์โหลดจากแพลตฟอร์มขายต่อ กรุณาแจ้งผู้ขายทันที</string>
     <string name="author_website">เว็บไซต์ผู้เขียน: %s</string>
     <string name="scene_export_notice">ฉากวอลเปเปอร์ที่ส่งออกจากคอมพิวเตอร์ไม่มีเสียง วิธีแก้:</string>
-    <string name="pkg2mpkg_url">https://github.com/nxdyy/pkg2mpkg</string>
+    <string name="pkg2mpkg_url">https://www.bilibili.com/video/BV1Wa15z2EXP</string>
     <string name="copy">คัดลอก</string>
     <string name="copied">คัดลอกแล้ว</string>
     <string name="pref_volume_summary">แก้ไขวอลเปเปอร์เงียบ: ควบคุมระดับเสียงวิดีโอ</string>

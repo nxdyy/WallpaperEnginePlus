@@ -19,7 +19,7 @@
     <string name="free_notice">Αυτή η μονάδα είναι εντελώς δωρεάν, διανέμεται μόνο μέσω GitHub και 123 Cloud. Αν την κατεβάσατε από πλατφόρμες μεταπώλησης, αναφέρετε αμέσως τον πωλητή.</string>
     <string name="author_website">Ιστοσελίδα συγγραφέα: %s</string>
     <string name="scene_export_notice">Οι σκηνές φόντου που εξάγονται από υπολογιστή δεν περιέχουν ήχο. Λύση:</string>
-    <string name="pkg2mpkg_url">https://github.com/nxdyy/pkg2mpkg</string>
+    <string name="pkg2mpkg_url">https://www.bilibili.com/video/BV1Wa15z2EXP</string>
     <string name="copy">Αντιγραφή</string>
     <string name="copied">Αντιγράφηκε</string>
     <string name="pref_volume_summary">Διόρθωση σιωπηρών φόντων: έλεγχος έντασης βίντεο</string>
