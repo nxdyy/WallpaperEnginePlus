@@ -2,6 +2,9 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:tools="http://schemas.android.com/tools">
 
+    <!-- 崩溃报告上传（ErrorReportActivity 在模块自身进程运行） -->
+    <uses-permission android:name="android.permission.INTERNET" />
+
     <application
         android:allowBackup="true"
         android:dataExtractionRules="@xml/data_extraction_rules"
@@ -17,6 +20,14 @@
             android:name=".StatusProvider"
             android:authorities="io.wallpaper.soundfix.status"
             android:exported="true" />
+
+        <!-- 模块本体探测：无界面，启动后立即结束，供集成版检测模块本体是否安装 -->
+        <activity
+            android:name=".ModuleProbeActivity"
+            android:exported="true"
+            android:excludeFromRecents="true"
+            android:noHistory="true"
+            android:theme="@android:style/Theme.Translucent.NoTitleBar" />
 
         <!-- 崩溃报告界面：独立进程，目标应用崩溃退出后仍能显示 -->
         <activity

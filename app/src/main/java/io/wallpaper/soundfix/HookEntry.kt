@@ -16,6 +16,7 @@ import io.github.libxposed.api.XposedModuleInterface
 import java.lang.reflect.Method
 import java.util.Collections
 import java.util.WeakHashMap
+import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * Wallpaper Engine (io.wallpaperengine.weclient) 声音修复模块。
@@ -38,6 +39,9 @@ class HookEntry : XposedModule() {
     /** 当前浏览页实例，电脑端传输的网页壁纸自动导入后用来刷新列表。 */
     @Volatile
     private var browseActivityRef: java.lang.ref.WeakReference<android.app.Activity>? = null
+
+    /** 未安装模块本体的提示每次软件启动只弹一次。 */
+    private val moduleBodyDialogShown = AtomicBoolean(false)
 
     override fun onModuleLoaded(param: XposedModuleInterface.ModuleLoadedParam) {
         try {
@@ -195,6 +199,13 @@ class HookEntry : XposedModule() {
             hookUpdateCheck(cl)
         } catch (t: Throwable) {
             log(Log.ERROR, TAG, "hook update check failed", t)
+        }
+
+        // 检测设备上是否安装了模块本体（集成模式下可能未安装，缺少时无法生成错误报告）
+        try {
+            hookModuleBodyCheck(cl)
+        } catch (t: Throwable) {
+            log(Log.ERROR, TAG, "hook module body check failed", t)
         }
 
         // 连接状态条显示下载进度（壁纸从电脑传输到手机时）
@@ -2250,6 +2261,92 @@ class HookEntry : XposedModule() {
     }
 
     /**
+     * 模块本体检测：集成模式（npatch 等）下模块代码内嵌在壁纸引擎中，
+     * 设备上可能没有安装模块本体 APK（io.wallpaper.soundfix），
+     * 此时错误报告界面与 StatusProvider 不存在，无法生成崩溃报告。
+     * 每次打开软件时检测一次，未安装则弹出提示并引导前往下载页面。
+     */
+    private fun hookModuleBodyCheck(cl: ClassLoader) {
+        val browseClass = cl.loadClass("io.wallpaperengine.weclient.BrowseActivity")
+        val onCreateMethod = browseClass.getDeclaredMethod("onCreate", Bundle::class.java)
+            .apply { isAccessible = true }
+
+        hook(onCreateMethod).intercept { chain ->
+            val result = chain.proceed()
+            try {
+                val activity = chain.thisObject as? Context ?: return@intercept result
+                if (moduleBodyDialogShown.get()) return@intercept result
+                Thread {
+                    try {
+                        if (isModuleBodyInstalled(activity)) return@Thread
+                        if (!moduleBodyDialogShown.compareAndSet(false, true)) return@Thread
+                        log(Log.WARN, TAG, "module body not installed")
+                        Handler(Looper.getMainLooper()).postDelayed({
+                            try {
+                                val host = activity as? android.app.Activity
+                                if (host != null && (host.isFinishing || host.isDestroyed)) {
+                                    moduleBodyDialogShown.set(false)
+                                    return@postDelayed
+                                }
+                                AlertDialog.Builder(activity)
+                                    .setTitle("未安装模块本体")
+                                    .setMessage(
+                                        "检测到设备上未安装 WallpaperEnginePlus 模块本体（$MODULE_PACKAGE）。\n\n" +
+                                            "模块本体用于显示崩溃报告界面，不安装将无法生成错误报告。\n\n" +
+                                            "请下载并安装模块本体，安装后无需在 LSPosed 中启用。")
+                                    .setPositiveButton("前往下载") { _, _ ->
+                                        try {
+                                            activity.startActivity(Intent(
+                                                Intent.ACTION_VIEW, Uri.parse(MODULE_DOWNLOAD_URL)))
+                                        } catch (t: Throwable) {
+                                            log(Log.WARN, TAG, "open module download page failed", t)
+                                        }
+                                    }
+                                    .setNegativeButton("暂不安装", null)
+                                    .setCancelable(false)
+                                    .show()
+                            } catch (t: Throwable) {
+                                log(Log.WARN, TAG, "show module missing dialog failed", t)
+                            }
+                        }, 500)
+                    } catch (t: Throwable) {
+                        log(Log.WARN, TAG, "module body check failed", t)
+                    }
+                }.start()
+            } catch (t: Throwable) {
+                log(Log.WARN, TAG, "module body check hook failed", t)
+            }
+            result
+        }
+        log(Log.INFO, TAG, "module body check installed")
+    }
+
+    /**
+     * 设备上是否安装了模块本体 APK。
+     * 目标应用受 Android 11+ 包可见性限制，getPackageInfo 查询其它包会抛
+     * NameNotFoundException，ContentResolver 也找不到模块的 StatusProvider；
+     * 但显式 startActivity 不受包可见性限制：组件存在则拉起无界面的
+     * ModuleProbeActivity（立即结束），不存在则抛 ActivityNotFoundException。
+     */
+    private fun isModuleBodyInstalled(ctx: Context): Boolean {
+        try {
+            ctx.packageManager.getPackageInfo(MODULE_PACKAGE, 0)
+            return true
+        } catch (_: Throwable) {
+        }
+        return try {
+            val intent = Intent().apply {
+                setClassName(MODULE_PACKAGE, "$MODULE_PACKAGE.ModuleProbeActivity")
+                addFlags(Intent.FLAG_ACTIVITY_NO_ANIMATION)
+            }
+            ctx.startActivity(intent)
+            true
+        } catch (_: Throwable) {
+            false
+        }
+    }
+
+    /**
      * 版本更新检查：每次打开壁纸引擎时异步请求服务器。
      * 只请求 version；发现新版本后再请求 updateinfo 获取版本名、日志、
      * 下载地址、必要/预览标记与要求的 WE 版本。
@@ -2798,6 +2895,9 @@ class HookEntry : XposedModule() {
         private const val TAG = "WESoundFix"
         private const val TARGET_PACKAGE = "io.wallpaperengine.weclient"
         private val TARGET_PACKAGES = setOf(TARGET_PACKAGE, "io.wallpaperengine.nxdyy")
+        /** 模块本体包名（错误报告界面与 StatusProvider 所在应用） */
+        private const val MODULE_PACKAGE = "io.wallpaper.soundfix"
+        private const val MODULE_DOWNLOAD_URL = "https://pan.nxdyy.cn/"
         /** 模块支持的最低壁纸引擎版本：2.9.8（versionCode 5443），更低版本只弹更新提示 */
         private const val MIN_WE_VERSION_CODE = 5443L
         private const val PREF_KEY = "general_volume"
