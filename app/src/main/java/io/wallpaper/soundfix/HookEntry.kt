@@ -1659,9 +1659,25 @@ class HookEntry : XposedModule() {
             val browseClass = cl.loadClass("io.wallpaperengine.weclient.BrowseActivity")
             val wallClass = cl.loadClass("io.wallpaperengine.weutil.WallpaperInfoSparse")
             val dialogClass = cl.loadClass("androidx.appcompat.app.AlertDialog")
-            val method = browseClass.getDeclaredMethod(
-                "onWallpaperLongClick\$lambda\$60",
-                dialogClass, wallClass, browseClass, android.view.View::class.java)
+            val viewClass = android.view.View::class.java
+            // 不同版本 lambda 编号会变化：2.9.8 的“分享文件”是 lambda$61（4 参数），
+            // 旧版为 lambda$60（4 参数）；按签名逐个尝试，避免 hook 失败后走原版逻辑
+            // （共存版中原版硬编码 authority=io.wallpaperengine.weclient 会直接崩溃）
+            var method: Method? = null
+            for (name in listOf(
+                "onWallpaperLongClick\$lambda\$61",
+                "onWallpaperLongClick\$lambda\$60"
+            )) {
+                try {
+                    method = browseClass.getDeclaredMethod(
+                        name, dialogClass, wallClass, browseClass, viewClass)
+                    break
+                } catch (_: Throwable) {
+                }
+            }
+            if (method == null) {
+                throw NoSuchMethodException("onWallpaperLongClick share-file lambda not found")
+            }
             hook(method).intercept { chain ->
                 try {
                     val dialog = chain.getArg(0) as? android.app.Dialog
@@ -1677,7 +1693,7 @@ class HookEntry : XposedModule() {
                 }
                 chain.proceed()
             }
-            log(Log.INFO, TAG, "wallpaper share hook installed")
+            log(Log.INFO, TAG, "wallpaper share hook installed (${method.name})")
         } catch (t: Throwable) {
             log(Log.WARN, TAG, "hook wallpaper share failed", t)
         }
@@ -1695,7 +1711,12 @@ class HookEntry : XposedModule() {
             null
         } ?: return
         val isLocal = try {
-            wall.javaClass.getMethod("isLocal").invoke(wall) as? Boolean ?: false
+            val value = try {
+                wall.javaClass.getMethod("isLocal").invoke(wall)
+            } catch (_: Throwable) {
+                wall.javaClass.getMethod("getIsLocal").invoke(wall)
+            }
+            value as? Boolean ?: false
         } catch (_: Throwable) {
             false
         }
