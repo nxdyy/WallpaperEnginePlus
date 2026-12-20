@@ -7,4 +7,11 @@ package io.wallpaper.soundfix
 object SoundFixNative {
     @JvmStatic
     external fun install(bridge: Any): Boolean
+
+    /**
+     * 安装 native 崩溃信号处理器（SIGSEGV/SIGABRT/SIGBUS/SIGFPE/SIGILL）。
+     * 捕获后回调 callback.onNativeCrash(String)，由 CrashReporter 拉起错误报告界面。
+     */
+    @JvmStatic
+    external fun installCrashHandler(callback: Any): Boolean
 }

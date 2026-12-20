@@ -33,6 +33,12 @@ object SoundBridge {
     /** native: CreateSound。用内存数据源创建 MediaPlayer，返回 0 表示失败。 */
     fun createSound(data: ByteArray): Long = try {
         val mp = MediaPlayer()
+        // 显式指定媒体用途，避免个别 ROM 默认走通话/通知通道导致无声
+        mp.setAudioAttributes(
+            android.media.AudioAttributes.Builder()
+                .setUsage(android.media.AudioAttributes.USAGE_MEDIA)
+                .setContentType(android.media.AudioAttributes.CONTENT_TYPE_MUSIC)
+                .build())
         mp.setDataSource(object : MediaDataSource() {
             override fun readAt(position: Long, buffer: ByteArray, offset: Int, size: Int): Int {
                 if (position >= data.size) return -1
@@ -47,59 +53,113 @@ object SoundBridge {
         mp.prepare()
         val id = nextId.getAndIncrement()
         players[id] = mp
-        Log.i(TAG, "sound created: id=$id duration=${mp.duration}ms")
+        Log.i(TAG, "sound created: id=$id format=${sniffFormat(data)} " +
+            "size=${data.size} duration=${mp.duration}ms")
         id
     } catch (t: Throwable) {
-        Log.e(TAG, "createSound failed", t)
+        // 记录格式与大小，便于区分“壁纸本身没有音频 / 编解码不支持”
+        Log.e(TAG, "createSound failed: format=${sniffFormat(data)} size=${data.size}", t)
         0L
+    }
+
+    /** 识别常见音频容器，仅用于日志诊断。 */
+    private fun sniffFormat(data: ByteArray): String {
+        fun at(i: Int) = if (i < data.size) data[i].toInt() and 0xFF else -1
+        return when {
+            at(0) == 0x49 && at(1) == 0x44 && at(2) == 0x33 -> "mp3(ID3)"
+            at(0) == 0xFF && (at(1) and 0xE0) == 0xE0 -> "mp3"
+            at(0) == 0x4F && at(1) == 0x67 && at(2) == 0x67 && at(3) == 0x53 -> {
+                if (at(28) == 0x4F && at(29) == 0x70 && at(30) == 0x75 && at(31) == 0x73) {
+                    "ogg/opus"
+                } else {
+                    "ogg"
+                }
+            }
+            at(0) == 0x66 && at(1) == 0x4C && at(2) == 0x61 && at(3) == 0x43 -> "flac"
+            at(0) == 0x52 && at(1) == 0x49 && at(2) == 0x46 && at(3) == 0x46 -> "wav"
+            at(4) == 0x66 && at(5) == 0x74 && at(6) == 0x79 && at(7) == 0x70 -> "m4a/aac"
+            else -> "unknown"
+        }
     }
 
     /** native: Play。清除两类暂停标记。 */
     fun play(id: Long) {
-        pausedIds.remove(id)
-        globalPausedIds.remove(id)
-        players[id]?.takeIf { !it.isPlaying }?.start()
+        try {
+            pausedIds.remove(id)
+            globalPausedIds.remove(id)
+            players[id]?.takeIf { !it.isPlaying }?.start()
+        } catch (t: Throwable) {
+            Log.w(TAG, "play failed: id=$id", t)
+        }
     }
 
     /** native: Pause。 */
     fun pause(id: Long) {
-        players[id]?.takeIf { it.isPlaying }?.let {
-            it.pause()
-            pausedIds[id] = true
+        try {
+            players[id]?.takeIf { it.isPlaying }?.let {
+                it.pause()
+                pausedIds[id] = true
+            }
+        } catch (t: Throwable) {
+            Log.w(TAG, "pause failed: id=$id", t)
         }
     }
 
     /** native: Stop。用 pause+seekTo(0) 实现，规避 MediaPlayer stop 后需重新 prepare 的状态机。 */
     fun stop(id: Long) {
-        pausedIds.remove(id)
-        globalPausedIds.remove(id)
-        players[id]?.let {
-            if (it.isPlaying) it.pause()
-            it.seekTo(0)
+        try {
+            pausedIds.remove(id)
+            globalPausedIds.remove(id)
+            players[id]?.let {
+                if (it.isPlaying) it.pause()
+                it.seekTo(0)
+            }
+        } catch (t: Throwable) {
+            Log.w(TAG, "stop failed: id=$id", t)
         }
     }
 
     /** native: SetVolume。vol 为引擎计算的最终音量 (sound² × global)，再乘用户系数。 */
     fun setVolume(id: Long, vol: Float) {
-        val v = vol.coerceIn(0f, 1f) * volumeFactor
-        players[id]?.setVolume(v, v)
+        try {
+            val v = vol.coerceIn(0f, 1f) * volumeFactor
+            players[id]?.setVolume(v, v)
+        } catch (t: Throwable) {
+            Log.w(TAG, "setVolume failed: id=$id", t)
+        }
     }
 
     /** native: GetDuration，返回秒。 */
     fun getDuration(id: Long): Double =
-        players[id]?.let { it.duration / 1000.0 } ?: 0.0
+        try {
+            players[id]?.let { it.duration / 1000.0 } ?: 0.0
+        } catch (_: Throwable) {
+            0.0
+        }
 
     /** native: IsPlaying。 */
     fun isPlaying(id: Long): Boolean =
-        players[id]?.isPlaying == true
+        try {
+            players[id]?.isPlaying == true
+        } catch (_: Throwable) {
+            false
+        }
 
     /** native: IsPaused。 */
     fun isPaused(id: Long): Boolean =
-        pausedIds[id] == true
+        try {
+            pausedIds[id] == true
+        } catch (_: Throwable) {
+            false
+        }
 
     /** native: IsStopped。 */
     fun isStopped(id: Long): Boolean =
-        players[id]?.let { !it.isPlaying && !pausedIds.contains(id) } ?: true
+        try {
+            players[id]?.let { !it.isPlaying && !pausedIds.contains(id) } ?: true
+        } catch (_: Throwable) {
+            true
+        }
 
     /** native: DestroySound。 */
     fun destroy(id: Long) {

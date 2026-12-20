@@ -40,21 +40,57 @@ class HookEntry : XposedModule() {
     private var browseActivityRef: java.lang.ref.WeakReference<android.app.Activity>? = null
 
     override fun onModuleLoaded(param: XposedModuleInterface.ModuleLoadedParam) {
-        super.onModuleLoaded(param)
         try {
-            log(Log.DEBUG, TAG, "module apk: ${moduleApplicationInfo.sourceDir}")
-        } catch (_: Throwable) {
+            super.onModuleLoaded(param)
+            try {
+                log(Log.DEBUG, TAG, "module apk: ${moduleApplicationInfo.sourceDir}")
+            } catch (_: Throwable) {
+            }
+            log(Log.INFO, TAG, "loaded in process ${param.processName}")
+            // 尽早安装崩溃拦截（早于 Application 创建，连主界面没加载时的崩溃也能捕获）
+            try {
+                if (!param.isSystemServer && isTargetProcess(param.processName)) {
+                    CrashReporter.install(moduleApplicationInfo, param.processName)
+                }
+            } catch (t: Throwable) {
+                try {
+                    log(Log.WARN, TAG, "install crash reporter failed", t)
+                } catch (_: Throwable) {
+                }
+            }
+        } catch (t: Throwable) {
+            try {
+                log(Log.ERROR, TAG, "onModuleLoaded failed", t)
+            } catch (_: Throwable) {
+            }
         }
-        log(Log.INFO, TAG, "loaded in process ${param.processName}")
     }
 
     override fun onPackageReady(param: XposedModuleInterface.PackageReadyParam) {
-        super.onPackageReady(param)
+        // 任何异常都不能冒泡到框架/目标应用的启动流程，否则会直接闪退
+        try {
+            super.onPackageReady(param)
+            onPackageReadyInternal(param)
+        } catch (t: Throwable) {
+            log(Log.ERROR, TAG, "onPackageReady failed", t)
+        }
+    }
+
+    private fun onPackageReadyInternal(param: XposedModuleInterface.PackageReadyParam) {
         if (param.packageName !in TARGET_PACKAGES) return
+
+        try {
+            CrashReporter.attachPackage(param.packageName)
+        } catch (_: Throwable) {
+        }
 
         // 模块只支持新版壁纸引擎；旧版本直接弹出更新提示并跳过全部 hook
         if (param.packageName == TARGET_PACKAGE) {
             val versionCode = installedWeVersionCode(param.packageName)
+            try {
+                CrashReporter.setTargetVersion(versionCode)
+            } catch (_: Throwable) {
+            }
             if (versionCode in 1 until MIN_WE_VERSION_CODE) {
                 log(Log.WARN, TAG,
                     "unsupported Wallpaper Engine versionCode=$versionCode " +
@@ -69,6 +105,14 @@ class HookEntry : XposedModule() {
         reportActivation()
         if (!param.isFirstPackage) return
         log(Log.INFO, TAG, "loaded into ${param.packageName}, installing hooks")
+        CrashReporter.breadcrumb("installing hooks for ${param.packageName}")
+
+        // 尽早加载 native 库并安装 native 崩溃信号拦截（Java 崩溃拦截已在 onModuleLoaded 安装）
+        try {
+            installNativeCrashHandler(param)
+        } catch (t: Throwable) {
+            log(Log.WARN, TAG, "native crash handler install failed", t)
+        }
 
         // 初始音量系数
         SoundBridge.volumeFactor = targetVolume()
@@ -258,13 +302,27 @@ class HookEntry : XposedModule() {
             log(Log.ERROR, TAG, "hook nav branding failed", t)
         }
 
-        // 加载服务器下发的模块热更新补丁（DEX 追加 hook，失败只记日志）
-        try {
-            val filesDir = java.io.File(param.applicationInfo.dataDir, "files")
-            HotfixLoader.install(this, filesDir, cl, BuildConfig.VERSION_CODE)
-        } catch (t: Throwable) {
-            log(Log.ERROR, TAG, "hotfix install failed", t)
-        }
+        CrashReporter.breadcrumb("hooks installed")
+    }
+
+    /** 当前进程是否属于壁纸引擎（含 :xxx 远程进程）。 */
+    private fun isTargetProcess(processName: String): Boolean =
+        TARGET_PACKAGES.any { processName == it || processName.startsWith("$it:") }
+
+    /**
+     * 尽早加载 libsoundfix.so 并安装 native 崩溃信号拦截。
+     * 这样在 Application 创建前发生的 native 崩溃也能弹出错误报告。
+     */
+    private fun installNativeCrashHandler(param: XposedModuleInterface.PackageReadyParam) {
+        if (nativeCrashInstalled) return
+        val dataDir = param.applicationInfo.dataDir
+        val cachePath = if (dataDir != null) java.io.File(dataDir, "cache").absolutePath else null
+        val libPath = resolveModuleNativeLib(null, cachePath)
+        System.load(libPath)
+        val ok = SoundFixNative.installCrashHandler(CrashReporter)
+        nativeCrashInstalled = ok
+        log(Log.INFO, TAG, "native crash handler install: $ok")
+        CrashReporter.breadcrumb("native crash handler: $ok")
     }
 
     /**
@@ -273,7 +331,8 @@ class HookEntry : XposedModule() {
      * 查询失败返回 0，调用方视为版本未知（不拦截）。
      */
     private fun installedWeVersionCode(packageName: String): Long {
-        repeat(10) {
+        // 只做极短重试：onPackageReady 在主线程上执行，不能长时间阻塞启动
+        repeat(4) {
             try {
                 val app = Class.forName("android.app.ActivityThread")
                     .getDeclaredMethod("currentApplication").invoke(null) as? Context
@@ -284,7 +343,7 @@ class HookEntry : XposedModule() {
             } catch (_: Throwable) {
             }
             try {
-                Thread.sleep(50)
+                Thread.sleep(25)
             } catch (_: InterruptedException) {
                 return 0L
             }
@@ -461,15 +520,6 @@ class HookEntry : XposedModule() {
             val result = chain.proceed()
             try {
                 applyPlusBranding(chain.thisObject as? android.app.Activity)
-            } catch (_: Throwable) {
-            }
-            try {
-                val activity = chain.thisObject as? android.app.Activity
-                if (activity != null) {
-                    // 本地补丁：记录上下文并清除启动失败计数
-                    HotfixLoader.setAppContext(activity.applicationContext)
-                    HotfixLoader.markHealthy(activity.filesDir)
-                }
             } catch (_: Throwable) {
             }
             result
@@ -2046,11 +2096,20 @@ class HookEntry : XposedModule() {
                 if (firstRun) prefs.edit().putBoolean(shownKey, true).apply()
 
                 Handler(Looper.getMainLooper()).postDelayed({
-                    if (firstRun) {
-                        // 下载来源弹窗流程结束后再显示更新日志
-                        showSourceDialog(activity) { maybeShowChangelog(activity, prefs) }
-                    } else {
-                        maybeShowChangelog(activity, prefs)
+                    // 弹窗链路整体兜底：Activity 已销毁/Window 不可用时不能让异常冒到主线程
+                    try {
+                        val host = activity as? android.app.Activity
+                        if (host != null && (host.isFinishing || host.isDestroyed)) {
+                            return@postDelayed
+                        }
+                        if (firstRun) {
+                            // 下载来源弹窗流程结束后再显示更新日志
+                            showSourceDialog(activity) { maybeShowChangelog(activity, prefs) }
+                        } else {
+                            maybeShowChangelog(activity, prefs)
+                        }
+                    } catch (t: Throwable) {
+                        log(Log.WARN, TAG, "first-run dialog show failed", t)
                     }
                 }, 500)
             } catch (t: Throwable) {
@@ -2095,20 +2154,19 @@ class HookEntry : XposedModule() {
             "pan.nxdyy.cn", "123云盘", "GitHub",
             "夸克网盘", "迅雷网盘", "QQ群", "公众号", "其他"
         )
-        AlertDialog.Builder(ctx)
+        safeShow(AlertDialog.Builder(ctx)
             .setTitle("你从哪里下载的模块")
             .setSingleChoiceItems(sources, -1) { dialog, which ->
                 dialog.dismiss()
                 // 前三项是作者自己的渠道，直接结束；其他渠道继续询问是否付费
                 if (which <= 2) onDone() else showPaidResultDialog(ctx, onDone)
             }
-            .setCancelable(false)
-            .show()
+            .setCancelable(false))
     }
 
     private fun showPaidResultDialog(ctx: Context, onDone: () -> Unit) {
         val items = arrayOf("付费了😡😡", "没有😍😍")
-        AlertDialog.Builder(ctx)
+        safeShow(AlertDialog.Builder(ctx)
             .setTitle("你付费了吗")
             .setSingleChoiceItems(items, -1) { dialog, which ->
                 dialog.dismiss()
@@ -2118,13 +2176,12 @@ class HookEntry : XposedModule() {
                     showWrongChannelDialog(ctx, onDone)
                 }
             }
-            .setCancelable(false)
-            .show()
+            .setCancelable(false))
     }
 
     /** 非官方渠道且没有付费：提醒可能下载到了非正规渠道。 */
     private fun showWrongChannelDialog(ctx: Context, onDone: () -> Unit) {
-        AlertDialog.Builder(ctx)
+        safeShow(AlertDialog.Builder(ctx)
             .setTitle("你很有可能不是从正确的渠道下载的本软件")
             .setMessage(
                 "每一位创作者都值得被尊重，我并不希望我的软件被盗取，" +
@@ -2134,13 +2191,12 @@ class HookEntry : XposedModule() {
                 openAuthorPage(ctx)
                 onDone()
             }
-            .setCancelable(false)
-            .show()
+            .setCancelable(false))
     }
 
     /** 非官方渠道且已付费：强调软件免费并提供作者主页。 */
     private fun showFreeSoftwareDialog(ctx: Context, onDone: () -> Unit) {
-        AlertDialog.Builder(ctx)
+        safeShow(AlertDialog.Builder(ctx)
             .setTitle("本软件为免费软件！！")
             .setMessage(
                 "每一位创作者都值得被尊重，我并不希望我的软件被盗取，" +
@@ -2152,8 +2208,16 @@ class HookEntry : XposedModule() {
                 openAuthorPage(ctx)
                 onDone()
             }
-            .setCancelable(false)
-            .show()
+            .setCancelable(false))
+    }
+
+    /** 弹窗统一兜底：Window 不可用、Activity 已销毁时只记日志，绝不让异常冒到主线程。 */
+    private fun safeShow(builder: AlertDialog.Builder) {
+        try {
+            builder.show()
+        } catch (t: Throwable) {
+            log(Log.WARN, TAG, "show dialog failed", t)
+        }
     }
 
     private fun openAuthorPage(ctx: Context) {
@@ -2413,6 +2477,7 @@ class HookEntry : XposedModule() {
                     val ok = SoundFixNative.install(SoundBridge)
                     nativeInstalled = ok
                     log(Log.INFO, TAG, "native sound engine install: $ok")
+                    CrashReporter.breadcrumb("native sound engine: $ok")
                 } catch (t: Throwable) {
                     log(Log.ERROR, TAG, "native install failed", t)
                 }
@@ -2428,25 +2493,30 @@ class HookEntry : XposedModule() {
      * 2) npatch 等集成模式：模块 APK 未解压安装，nativeLibraryDir 为 null，
      *    从模块 APK (sourceDir) 内提取 lib/arm64-v8a/libsoundfix.so 到目标应用缓存目录
      */
-    private fun resolveModuleNativeLib(ctx: Context?): String {
-        // 热更新补丁携带的 native 库优先
-        HotfixLoader.currentNativeLib()?.let { return it }
-
+    private fun resolveModuleNativeLib(ctx: Context?, cacheDirPath: String? = null): String {
+        // 进程内缓存：早期安装崩溃拦截时已定位/加载过，后续不再重复提取（避免覆盖正在使用的 .so）
+        nativeLibPath?.let { path ->
+            if (java.io.File(path).exists()) return path
+        }
         val modInfo = moduleApplicationInfo
         // 1) 直接已解压的路径
         modInfo.nativeLibraryDir?.let { dir ->
             val f = java.io.File(dir, "libsoundfix.so")
-            if (f.exists()) return f.absolutePath
+            if (f.exists()) {
+                nativeLibPath = f.absolutePath
+                return f.absolutePath
+            }
         }
         // 2) 从模块 APK 提取
         val apkPath = modInfo.sourceDir
             ?: throw IllegalStateException("module sourceDir unavailable")
         val abi = android.os.Build.SUPPORTED_ABIS.firstOrNull() ?: "arm64-v8a"
-        val appCtx = ctx ?: run {
-            Class.forName("android.app.ActivityThread")
+        val cacheDir = ctx?.cacheDir ?: cacheDirPath?.let { java.io.File(it) } ?: run {
+            val appCtx = Class.forName("android.app.ActivityThread")
                 .getDeclaredMethod("currentApplication").invoke(null) as Context
+            appCtx.cacheDir
         }
-        val outFile = java.io.File(appCtx.cacheDir, "libsoundfix.so")
+        val outFile = java.io.File(cacheDir, "libsoundfix.so")
         java.util.zip.ZipFile(apkPath).use { zip ->
             val entry = zip.getEntry("lib/$abi/libsoundfix.so")
                 ?: zip.getEntry("lib/arm64-v8a/libsoundfix.so")
@@ -2457,6 +2527,7 @@ class HookEntry : XposedModule() {
                 }
             }
         }
+        nativeLibPath = outFile.absolutePath
         log(Log.INFO, TAG, "extracted libsoundfix.so to ${outFile.absolutePath}")
         return outFile.absolutePath
     }
@@ -2740,8 +2811,8 @@ class HookEntry : XposedModule() {
         private const val CHANGELOG_VERSION_KEY = "we_soundfix_changelog_version"
         private const val API_BASE = "https://project.nxdyy.cn/WallpaperEnginePlus/"
         /** 与 build.gradle.kts 的 versionCode 保持一致，作为取不到模块信息时的回退值 */
-        private const val MODULE_VERSION_CODE = 10
-        private const val MODULE_VERSION_NAME = "2.1"
+        private const val MODULE_VERSION_CODE = 11
+        private const val MODULE_VERSION_NAME = "2.2"
 
         /** 注入壁纸引擎设置的音量滑条标题和摘要，按设备语言匹配。 */
         private val PREF_I18N = mapOf(
@@ -3139,6 +3210,14 @@ class HookEntry : XposedModule() {
         /** native 引擎是否已安装（防重复）。 */
         @Volatile
         private var nativeInstalled = false
+
+        /** native 崩溃信号拦截是否已安装（防重复）。 */
+        @Volatile
+        private var nativeCrashInstalled = false
+
+        /** libsoundfix.so 的绝对路径缓存（避免重复提取覆盖已加载的库）。 */
+        @Volatile
+        private var nativeLibPath: String? = null
 
         /** 被模块管理音量的 MediaPlayer 实例（弱引用，避免泄漏）。 */
         private val tracked: MutableSet<MediaPlayer> =

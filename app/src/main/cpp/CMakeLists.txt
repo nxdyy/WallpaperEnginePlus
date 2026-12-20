@@ -4,4 +4,4 @@ project(soundfix LANGUAGES CXX)
 add_library(soundfix SHARED soundfix.cpp)
 
 target_compile_options(soundfix PRIVATE -fvisibility=hidden -fno-exceptions -fno-rtti)
-target_link_libraries(soundfix log)
+target_link_libraries(soundfix log dl)

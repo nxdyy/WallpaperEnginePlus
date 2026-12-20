@@ -258,7 +258,7 @@ cd WallpaperEnginePlus
 #### 环境要求
 
 - Windows 10 / 11（64 位）
-- Wallpaper Engine **2.9.0.23**（Steam 版；2.8.x 的适配数据保留在 `adaptation.json` 中）
+- Wallpaper Engine **2.9.0.72**（Steam 版；2.9.0.23 / 2.8.x 的适配数据保留在 `adaptation.json` 中）
 - 64 位 PowerShell（脚本会自动切换到 64 位）
 - 在线模式需要能访问 `project.nxdyy.cn`
 
@@ -304,7 +304,8 @@ powershell -NoProfile -ExecutionPolicy Bypass -File ".\WallpaperEnginePlus.ps1" 
 - 如果之前注入过旧版本，请完全关闭壁纸浏览窗口后重新打开再注入（MinHook 无法在同一进程二次初始化）。
 - 注入日志：`wep_inject.log`（脚本同目录或当前终端目录）；DLL 日志：`<Wallpaper Engine 安装目录>\we_web_hook.log`。
 - 适配数据来自 `adaptation.json`（与 DLL 同目录，在线模式自动下载）：DLL 启动时按 `wallpaperui.exe` 版本读取对应的 RVA/偏移，检测到不是最新适配版本时会弹窗提示，但仍正常注入。
-- 当前已适配 Wallpaper Engine 2.9.0.23；`adaptation.json` 缺失时 DLL 使用内置的 2.9.0.23 默认配置并继续注入。
+- 当前已适配 Wallpaper Engine 2.9.0.72；`adaptation.json` 缺失时 DLL 使用内置的 2.9.0.72 默认配置并继续注入。
+- 场景壁纸音频合并只在目标设备被识别为 `[WEP]` 时执行：DLL 会在任务对象的多个字符串字段里查找设备 ID，并解析 `config.json` 中包含该 ID 的 JSON 对象（不依赖 `id`/`name` 字段顺序）。若仍有部分场景壁纸无声，请把 `we_web_hook.log` 里 `scene mpkg:` 开头的行发给作者。
 
 ### 项目结构
 
@@ -595,7 +596,7 @@ The desktop injection is **required for the complete web wallpaper and scene wal
 #### Requirements
 
 - Windows 10 / 11 (64-bit)
-- Wallpaper Engine **2.9.0.23** (Steam; 2.8.x offsets are kept in `adaptation.json`)
+- Wallpaper Engine **2.9.0.72** (Steam; 2.9.0.23 / 2.8.x offsets are kept in `adaptation.json`)
 - 64-bit PowerShell (the script relaunches itself in 64-bit if needed)
 - Network access to `project.nxdyy.cn` for online mode
 
@@ -641,7 +642,8 @@ powershell -NoProfile -ExecutionPolicy Bypass -File ".\WallpaperEnginePlus.ps1" 
 - If an older DLL was already injected, fully close and reopen the wallpaper browser window first (MinHook cannot be initialized twice in one process).
 - Injection log: `wep_inject.log` (script folder or current directory); DLL log: `<Wallpaper Engine install folder>\we_web_hook.log`.
 - Adaptation data comes from `adaptation.json` (next to the DLL, downloaded automatically in online mode): the DLL reads the RVAs/offsets for the running `wallpaperui.exe` version, and shows a warning when it is not the latest adapted version while still injecting normally.
-- Wallpaper Engine 2.9.0.23 is currently supported; if `adaptation.json` is missing, the DLL falls back to its built-in 2.9.0.23 defaults and continues.
+- Wallpaper Engine 2.9.0.72 is currently supported; if `adaptation.json` is missing, the DLL falls back to its built-in 2.9.0.72 defaults and continues.
+- Scene audio merging only runs when the target device is recognized as `[WEP]`: the DLL scans several task string fields for the device ID and parses the enclosing JSON object in `config.json` (independent of `id`/`name` field order). If some scene wallpapers are still silent, send the `scene mpkg:` lines from `we_web_hook.log` to the author.
 
 ### Project structure
 

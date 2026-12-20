@@ -18,6 +18,16 @@
             android:authorities="io.wallpaper.soundfix.status"
             android:exported="true" />
 
+        <!-- 崩溃报告界面：独立进程，目标应用崩溃退出后仍能显示 -->
+        <activity
+            android:name=".ErrorReportActivity"
+            android:exported="true"
+            android:excludeFromRecents="true"
+            android:launchMode="singleTop"
+            android:process=":crashreport"
+            android:taskAffinity="io.wallpaper.soundfix.crashreport"
+            android:label="崩溃报告" />
+
         <activity
             android:name=".MainActivity"
             android:exported="true">

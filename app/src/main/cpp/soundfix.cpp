@@ -30,6 +30,12 @@
 #include <sys/mman.h>
 #include <unistd.h>
 #include <android/log.h>
+#include <dlfcn.h>
+#include <pthread.h>
+#include <signal.h>
+#include <time.h>
+#include <sys/syscall.h>
+#include <unwind.h>
 #include <cerrno>
 #include <cstdint>
 #include <cstdio>
@@ -62,6 +68,14 @@ static JNIEnv* getEnv() {
 
 static jlong asId(void* sound) { return static_cast<jlong>(reinterpret_cast<intptr_t>(sound)); }
 
+/** Java 层异常必须就地清除，否则 JNI 挂起异常会导致后续音频调用全部失效。 */
+static void clearJavaException(JNIEnv* env) {
+    if (env != nullptr && env->ExceptionCheck()) {
+        env->ExceptionDescribe();
+        env->ExceptionClear();
+    }
+}
+
 // ==================== 替换的虚函数实现 ====================
 
 // data==null → 缓存查询，返回 null 让引擎走 pkg 数据加载路径
@@ -89,6 +103,7 @@ static void* hf_createSound(void* /*self*/, void* buffer) {
     env->SetByteArrayRegion(arr, 0, static_cast<jsize>(buf->data.size()),
                             reinterpret_cast<const jbyte*>(buf->data.data()));
     jlong id = env->CallLongMethod(g_bridge, g_create, arr);
+    clearJavaException(env);
     env->DeleteLocalRef(arr);
     LOGI("CreateSound -> id %lld", static_cast<long long>(id));
     return reinterpret_cast<void*>(static_cast<intptr_t>(id));
@@ -99,34 +114,43 @@ static void hf_destroySound(void* /*self*/, void* sound) {
     JNIEnv* env = getEnv();
     if (env == nullptr) return;
     env->CallVoidMethod(g_bridge, g_destroy, asId(sound));
+    clearJavaException(env);
 }
 
 static double hf_getDuration(void* /*self*/, void* sound) {
     if (sound == nullptr) return 0.0;
     JNIEnv* env = getEnv();
     if (env == nullptr) return 0.0;
-    return env->CallDoubleMethod(g_bridge, g_getDur, asId(sound));
+    jdouble d = env->CallDoubleMethod(g_bridge, g_getDur, asId(sound));
+    clearJavaException(env);
+    return d;
 }
 
 static int64_t hf_isPlaying(void* /*self*/, void* sound) {
     if (sound == nullptr) return 0;
     JNIEnv* env = getEnv();
     if (env == nullptr) return 0;
-    return env->CallBooleanMethod(g_bridge, g_isPlaying, asId(sound)) ? 1 : 0;
+    jboolean b = env->CallBooleanMethod(g_bridge, g_isPlaying, asId(sound));
+    clearJavaException(env);
+    return b ? 1 : 0;
 }
 
 static int64_t hf_isPaused(void* /*self*/, void* sound) {
     if (sound == nullptr) return 0;
     JNIEnv* env = getEnv();
     if (env == nullptr) return 0;
-    return env->CallBooleanMethod(g_bridge, g_isPaused, asId(sound)) ? 1 : 0;
+    jboolean b = env->CallBooleanMethod(g_bridge, g_isPaused, asId(sound));
+    clearJavaException(env);
+    return b ? 1 : 0;
 }
 
 static int64_t hf_isStopped(void* /*self*/, void* sound) {
     if (sound == nullptr) return 1;
     JNIEnv* env = getEnv();
     if (env == nullptr) return 1;
-    return env->CallBooleanMethod(g_bridge, g_isStopped, asId(sound)) ? 1 : 0;
+    jboolean b = env->CallBooleanMethod(g_bridge, g_isStopped, asId(sound));
+    clearJavaException(env);
+    return b ? 1 : 0;
 }
 
 static void hf_play(void* /*self*/, void* sound, bool /*flag*/) {
@@ -134,6 +158,7 @@ static void hf_play(void* /*self*/, void* sound, bool /*flag*/) {
     JNIEnv* env = getEnv();
     if (env == nullptr) return;
     env->CallVoidMethod(g_bridge, g_play, asId(sound));
+    clearJavaException(env);
 }
 
 static void hf_pause(void* /*self*/, void* sound) {
@@ -141,6 +166,7 @@ static void hf_pause(void* /*self*/, void* sound) {
     JNIEnv* env = getEnv();
     if (env == nullptr) return;
     env->CallVoidMethod(g_bridge, g_pause, asId(sound));
+    clearJavaException(env);
 }
 
 static void hf_stop(void* /*self*/, void* sound) {
@@ -148,6 +174,7 @@ static void hf_stop(void* /*self*/, void* sound) {
     JNIEnv* env = getEnv();
     if (env == nullptr) return;
     env->CallVoidMethod(g_bridge, g_stop, asId(sound));
+    clearJavaException(env);
 }
 
 static void hf_setVolume(void* /*self*/, void* sound, float vol) {
@@ -155,6 +182,7 @@ static void hf_setVolume(void* /*self*/, void* sound, float vol) {
     JNIEnv* env = getEnv();
     if (env == nullptr) return;
     env->CallVoidMethod(g_bridge, g_setVol, asId(sound), static_cast<jfloat>(vol));
+    clearJavaException(env);
 }
 
 static int64_t hf_getChannelCount(void* /*self*/, void* /*sound*/) {
@@ -364,6 +392,216 @@ static bool patchVtable() {
 
     LOGI("vtable patched OK (%zu slots)", kPatchCount);
     return true;
+}
+
+// ==================== native 崩溃信号拦截 ====================
+
+static constexpr int kMaxCrashFrames = 48;
+
+struct CrashRecord {
+    int signo;
+    int code;
+    uintptr_t addr;
+    int tid;
+    int depth;
+    uintptr_t pcs[kMaxCrashFrames];
+};
+
+static jobject g_crashCallback = nullptr;   // CrashReporter 全局引用
+static jmethodID g_onNativeCrash = nullptr;
+static int g_crashPipe[2] = {-1, -1};
+static pid_t g_crashWatchdogTid = 0;
+static bool g_crashHandlerInstalled = false;
+
+static const char* signalName(int sig) {
+    switch (sig) {
+        case SIGSEGV: return "SIGSEGV";
+        case SIGABRT: return "SIGABRT";
+        case SIGBUS:  return "SIGBUS";
+        case SIGFPE:  return "SIGFPE";
+        case SIGILL:  return "SIGILL";
+        default:      return "SIG";
+    }
+}
+
+struct UnwindState {
+    uintptr_t* out;
+    int max;
+    int count;
+};
+
+static _Unwind_Reason_Code unwindCallback(struct _Unwind_Context* ctx, void* arg) {
+    auto* st = static_cast<UnwindState*>(arg);
+    if (st->count >= st->max) return _URC_END_OF_STACK;
+    uintptr_t pc = static_cast<uintptr_t>(_Unwind_GetIP(ctx));
+    if (pc != 0) st->out[st->count++] = pc;
+    return _URC_NO_REASON;
+}
+
+static int captureBacktrace(uintptr_t* out, int max) {
+    UnwindState st{out, max, 0};
+    _Unwind_Backtrace(unwindCallback, &st);
+    return st.count;
+}
+
+static void restoreDefaultAndRaise(int sig) {
+    struct sigaction dfl{};
+    dfl.sa_handler = SIG_DFL;
+    sigemptyset(&dfl.sa_mask);
+    sigaction(sig, &dfl, nullptr);
+    raise(sig);
+}
+
+/** 崩溃信号处理器：只做异步信号安全操作（写管道 + 暂停），实际报告由看门狗线程完成。 */
+static void crashSignalHandler(int sig, siginfo_t* info, void* /*ucontext*/) {
+    pid_t tid = static_cast<pid_t>(syscall(SYS_gettid));
+    if (g_crashWatchdogTid != 0 && tid == g_crashWatchdogTid) {
+        // 看门狗线程自身崩溃：交给系统默认处理，避免无人读取管道导致卡死
+        restoreDefaultAndRaise(sig);
+        return;
+    }
+
+    CrashRecord rec{};
+    rec.signo = sig;
+    rec.code = info != nullptr ? info->si_code : 0;
+    rec.addr = info != nullptr ? reinterpret_cast<uintptr_t>(info->si_addr) : 0;
+    rec.tid = static_cast<int>(tid);
+    rec.depth = captureBacktrace(rec.pcs, kMaxCrashFrames);
+
+    if (g_crashPipe[1] >= 0) {
+        for (;;) {
+            ssize_t n = write(g_crashPipe[1], &rec, sizeof(rec));
+            if (n == static_cast<ssize_t>(sizeof(rec))) {
+                // 等看门狗线程拉起错误报告界面并结束进程
+                for (;;) pause();
+            }
+            if (n < 0 && errno == EINTR) continue;
+            break;
+        }
+    }
+    restoreDefaultAndRaise(sig);
+}
+
+/** 看门狗线程：读取崩溃记录，构造报告并回调 Java 层拉起错误报告界面。 */
+static void* crashWatchdogThread(void*) {
+    g_crashWatchdogTid = static_cast<pid_t>(syscall(SYS_gettid));
+    CrashRecord rec{};
+    ssize_t n;
+    do {
+        n = read(g_crashPipe[0], &rec, sizeof(rec));
+    } while (n < 0 && errno == EINTR);
+    if (n != static_cast<ssize_t>(sizeof(rec))) {
+        return nullptr;
+    }
+
+    char buf[8192];
+    int off = snprintf(buf, sizeof(buf),
+        "%s (%d) code=%d fault_addr=0x%llx tid=%d\nbacktrace:\n",
+        signalName(rec.signo), rec.signo, rec.code,
+        static_cast<unsigned long long>(rec.addr), rec.tid);
+    if (off < 0) off = 0;
+    if (off >= static_cast<int>(sizeof(buf))) off = static_cast<int>(sizeof(buf)) - 1;
+
+    for (int i = 0; i < rec.depth && i < kMaxCrashFrames; i++) {
+        if (off >= static_cast<int>(sizeof(buf)) - 160) break;
+        Dl_info dl{};
+        int written;
+        if (dladdr(reinterpret_cast<void*>(rec.pcs[i]), &dl) != 0 && dl.dli_fname != nullptr) {
+            uintptr_t base = reinterpret_cast<uintptr_t>(dl.dli_fbase);
+            written = snprintf(buf + off, sizeof(buf) - static_cast<size_t>(off),
+                "  #%02d pc %016llx  %s (+0x%llx)\n",
+                i, static_cast<unsigned long long>(rec.pcs[i]), dl.dli_fname,
+                static_cast<unsigned long long>(rec.pcs[i] - base));
+        } else {
+            written = snprintf(buf + off, sizeof(buf) - static_cast<size_t>(off),
+                "  #%02d pc %016llx  <unknown>\n",
+                i, static_cast<unsigned long long>(rec.pcs[i]));
+        }
+        if (written < 0) break;
+        off += written;
+        if (off >= static_cast<int>(sizeof(buf))) off = static_cast<int>(sizeof(buf)) - 1;
+    }
+
+    LOGI("native crash captured: %s", signalName(rec.signo));
+    if (g_vm != nullptr && g_crashCallback != nullptr && g_onNativeCrash != nullptr) {
+        JNIEnv* env = nullptr;
+        bool attached = false;
+        if (g_vm->GetEnv(reinterpret_cast<void**>(&env), JNI_VERSION_1_6) != JNI_OK) {
+            JavaVMAttachArgs args{JNI_VERSION_1_6, const_cast<char*>("WECrashWatchdog"), nullptr};
+            if (g_vm->AttachCurrentThread(&env, &args) == JNI_OK) {
+                attached = true;
+            }
+        }
+        if (env != nullptr) {
+            jstring js = env->NewStringUTF(buf);
+            if (js != nullptr) {
+                env->CallVoidMethod(g_crashCallback, g_onNativeCrash, js);
+                if (env->ExceptionCheck()) {
+                    env->ExceptionDescribe();
+                    env->ExceptionClear();
+                }
+                env->DeleteLocalRef(js);
+            }
+            if (attached) g_vm->DetachCurrentThread();
+        }
+    }
+
+    // 给错误报告界面留出启动时间后结束进程（原崩溃线程停在信号处理器中）
+    struct timespec ts{};
+    ts.tv_sec = 1;
+    ts.tv_nsec = 500000000L;
+    nanosleep(&ts, nullptr);
+    _exit(1);
+    return nullptr;
+}
+
+extern "C" JNIEXPORT jboolean JNICALL
+Java_io_wallpaper_soundfix_SoundFixNative_installCrashHandler(
+    JNIEnv* env, jclass, jobject callback) {
+    if (g_crashHandlerInstalled) return JNI_TRUE;
+    if (callback == nullptr) return JNI_FALSE;
+
+    if (g_vm == nullptr) env->GetJavaVM(&g_vm);
+    g_crashCallback = env->NewGlobalRef(callback);
+    jclass cls = env->GetObjectClass(callback);
+    g_onNativeCrash = env->GetMethodID(cls, "onNativeCrash", "(Ljava/lang/String;)V");
+    if (g_onNativeCrash == nullptr) {
+        LOGE("CrashReporter.onNativeCrash methodID missing");
+        if (env->ExceptionCheck()) env->ExceptionClear();
+        return JNI_FALSE;
+    }
+
+    if (pipe(g_crashPipe) != 0) {
+        LOGE("crash pipe failed: %s", strerror(errno));
+        return JNI_FALSE;
+    }
+
+    pthread_t thread;
+    if (pthread_create(&thread, nullptr, crashWatchdogThread, nullptr) != 0) {
+        LOGE("crash watchdog thread failed");
+        return JNI_FALSE;
+    }
+
+    // 当前线程（通常是主线程）备用信号栈，处理栈溢出引发的 SIGSEGV
+    static char altStack[64 * 1024];
+    stack_t ss{};
+    ss.ss_sp = altStack;
+    ss.ss_size = sizeof(altStack);
+    ss.ss_flags = 0;
+    sigaltstack(&ss, nullptr);
+
+    struct sigaction sa{};
+    sa.sa_sigaction = crashSignalHandler;
+    sa.sa_flags = SA_SIGINFO | SA_ONSTACK;
+    sigemptyset(&sa.sa_mask);
+    const int signals[] = {SIGSEGV, SIGABRT, SIGBUS, SIGFPE, SIGILL};
+    for (int s : signals) {
+        sigaction(s, &sa, nullptr);
+    }
+
+    g_crashHandlerInstalled = true;
+    LOGI("native crash handler installed");
+    return JNI_TRUE;
 }
 
 // ==================== JNI 入口 ====================
