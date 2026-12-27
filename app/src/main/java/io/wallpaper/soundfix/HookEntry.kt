@@ -107,7 +107,8 @@ class HookEntry : XposedModule() {
 
         // 向模块自身上报激活状态（MainActivity 据此显示是否已激活）
         reportActivation()
-        if (!param.isFirstPackage) return
+        // 双派发去重：同包被 LSPosed 作用域与 NPatch 内嵌先后派发时只安装一次
+        if (!INSTALLED_PACKAGES.add(param.packageName)) return
         log(Log.INFO, TAG, "loaded into ${param.packageName}, installing hooks")
         CrashReporter.breadcrumb("installing hooks for ${param.packageName}")
 
@@ -528,6 +529,15 @@ class HookEntry : XposedModule() {
         // 返回主页时 ActionBar 标题可能被系统重置，重新应用一次
         val browseOnResume = browseClass.getDeclaredMethod("onResume")
         hook(browseOnResume).intercept { chain ->
+            val act = chain.thisObject as? android.app.Activity
+            val webImportUri = act?.intent?.getStringExtra(WEB_IMPORT_EXTRA)
+            if (act != null && !webImportUri.isNullOrBlank()) {
+                // WallHub 交接的网页壁纸 zip：onCreate 与 onNewIntent 两条路径
+                // 最终都会走到 onResume，在这里统一处理；先移除 extra，
+                // 避免导入完成重建或再次返回页面时重复导入。
+                act.intent.removeExtra(WEB_IMPORT_EXTRA)
+                importWebWallpaperFromIntent(act, webImportUri)
+            }
             val result = chain.proceed()
             try {
                 applyPlusBranding(chain.thisObject as? android.app.Activity)
@@ -661,6 +671,9 @@ class HookEntry : XposedModule() {
 
     private val REQ_IMPORT_WEB_WALLPAPER = 0x5A31
     private val TAG_IMPORT_BUTTON = "wesf_web_import_button"
+
+    /** WallHub 通过显式 Intent 附加该 extra，交接打包好的网页壁纸 zip。 */
+    private val WEB_IMPORT_EXTRA = "io.wallpaper.soundfix.web_import_uri"
 
     /**
      * 在“添加”页面增加“导入网页壁纸”按钮，
@@ -804,6 +817,32 @@ class HookEntry : XposedModule() {
                 val message = t.message ?: "导入失败"
                 act.runOnUiThread {
                     Toast.makeText(act, message, Toast.LENGTH_LONG).show()
+                }
+            }
+        }.start()
+    }
+
+    /** 处理 WallHub 通过 Intent extra 交接的网页壁纸 zip 导入。 */
+    private fun importWebWallpaperFromIntent(activity: android.app.Activity, uriString: String) {
+        val uri = Uri.parse(uriString)
+        Thread {
+            try {
+                val name = WebWallpaper.importZip(activity, uri)
+                log(Log.INFO, TAG, "web wallpaper imported via intent: $name")
+                activity.runOnUiThread {
+                    Toast.makeText(activity, "网页壁纸导入成功", Toast.LENGTH_SHORT).show()
+                    // 重建界面而不是在运行中修改列表，避免异步缩略图与条目错位
+                    try {
+                        activity.recreate()
+                    } catch (t: Throwable) {
+                        log(Log.WARN, TAG, "recreate browse activity failed", t)
+                    }
+                }
+            } catch (t: Throwable) {
+                log(Log.WARN, TAG, "import web wallpaper via intent failed", t)
+                val message = t.message ?: "导入失败"
+                activity.runOnUiThread {
+                    Toast.makeText(activity, message, Toast.LENGTH_LONG).show()
                 }
             }
         }.start()
@@ -2921,6 +2960,8 @@ class HookEntry : XposedModule() {
         private const val MODULE_DOWNLOAD_URL = "https://pan.nxdyy.cn/"
         /** 模块支持的最低壁纸引擎版本：2.9.8（versionCode 5443），更低版本只弹更新提示 */
         private const val MIN_WE_VERSION_CODE = 5443L
+        private val INSTALLED_PACKAGES =
+            java.util.Collections.synchronizedSet(mutableSetOf<String>())
         private const val PREF_KEY = "general_volume"
         private const val DEFAULT_VOLUME = 100
         private const val CHECK_WE_PREF_KEY = "soundfix_check_we_update"
